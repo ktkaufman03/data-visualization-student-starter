@@ -25,7 +25,9 @@ export function TimeRangeSlider({ extent, range, onRangeChange }: TimeRangeSlide
 
     return (
         <div className="flex items-center gap-3">
-            <span className="w-16 text-right tabular-nums">{formatMonth(lo)}</span>
+            {/* Fixed width, so the track doesn't move as the month names change. Left-aligned,
+                so the slider starts flush with whatever is above it. */}
+            <span className="w-16 tabular-nums">{formatMonth(lo)}</span>
             <div className="relative h-5 w-64">
                 <div className="absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 rounded bg-gray-200 dark:bg-gray-700" />
                 <div

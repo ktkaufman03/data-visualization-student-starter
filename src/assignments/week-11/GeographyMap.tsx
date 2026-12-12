@@ -841,52 +841,66 @@ export function GeographyMap({ data }: { data: CottontailRow[] | null }) {
         <div className="flex flex-col w-full h-full gap-2">
             <MapModeToggle mode={mode} onModeChange={changeMode} />
 
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
+            <div className="flex flex-col gap-y-1 text-sm">
                 <span>
-                    {/* As wide as the total, so the legend after it stays put as the count changes. */}
-                    <span className="inline-block text-right tabular-nums" style={{ minWidth: `${total.length}ch` }}>
+                    {/* As wide as the total, so the text after it stays put as the count changes.
+                        Left-aligned, so the line starts flush with the rows below. */}
+                    <span className="inline-block tabular-nums" style={{ minWidth: `${total.length}ch` }}>
                         {formatCount(shownCount)}
                     </span>
                     {" "}of {total} observations
                 </span>
-                {mode === "points" ? (
-                    <>
-                        {species.map((sp) => {
-                            const f: Filter = { kind: "species", species: sp };
-                            return (
-                                <LegendToggle key={sp} pressed={isActive(f)} onClick={() => toggleFilter(f)} onPreview={previewFilter(f)}>
-                                    <span className="inline-block w-3 h-3 rounded-full" style={{ background: speciesColor(sp) }} />
-                                    <i>{sp}</i>
-                                </LegendToggle>
-                            );
-                        })}
-                        {(Object.keys(TRAITS) as Trait[]).map((trait) => {
-                            const f: Filter = { kind: "trait", trait };
-                            return (
-                                <LegendToggle key={trait} pressed={isActive(f)} onClick={() => toggleFilter(f)} onPreview={previewFilter(f)}>
-                                    <img src={BADGE_URLS[trait]} alt="" className="h-[13px] w-[13px]" />
-                                    <span className="text-gray-600 dark:text-gray-400">
-                                        {TRAITS[trait].label}
-                                    </span>
-                                </LegendToggle>
-                            );
-                        })}
-                    </>
-                ) : heatmapSpecies.length > 0 && (
-                    <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                        <i>{heatmapSpecies[0]}</i>
-                        <span className="inline-block h-3 w-32 rounded-sm" style={{ background: speciesMixGradient(heatmapSpecies) }} />
-                        <i>{heatmapSpecies[heatmapSpecies.length - 1]}</i>
-                        <span className="text-gray-600 dark:text-gray-400">· in-between colors are a mix · fainter means fewer observations</span>
-                    </span>
-                )}
-            </div>
-
-            {timeSlider && (
-                <div className="text-sm">
-                    <TimeRangeSlider {...timeSlider} />
+                {/* One labeled row per control, with the labels in their own column so every
+                    row's contents start at the same place. */}
+                <div className="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-1">
+                    {mode === "points" ? (
+                        <>
+                            <span className="text-gray-600 dark:text-gray-400">Species:</span>
+                            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                                {species.map((sp) => {
+                                    const f: Filter = { kind: "species", species: sp };
+                                    return (
+                                        <LegendToggle key={sp} pressed={isActive(f)} onClick={() => toggleFilter(f)} onPreview={previewFilter(f)}>
+                                            <span className="inline-block w-3 h-3 rounded-full" style={{ background: speciesColor(sp) }} />
+                                            <i>{sp}</i>
+                                        </LegendToggle>
+                                    );
+                                })}
+                            </div>
+                            <span className="text-gray-600 dark:text-gray-400">Traits:</span>
+                            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                                {(Object.keys(TRAITS) as Trait[]).map((trait) => {
+                                    const f: Filter = { kind: "trait", trait };
+                                    return (
+                                        <LegendToggle key={trait} pressed={isActive(f)} onClick={() => toggleFilter(f)} onPreview={previewFilter(f)}>
+                                            <img src={BADGE_URLS[trait]} alt="" className="h-[13px] w-[13px]" />
+                                            <span className="text-gray-600 dark:text-gray-400">
+                                                {TRAITS[trait].label}
+                                            </span>
+                                        </LegendToggle>
+                                    );
+                                })}
+                            </div>
+                        </>
+                    ) : heatmapSpecies.length > 0 && (
+                        <>
+                            <span className="text-gray-600 dark:text-gray-400">Species:</span>
+                            <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                <i>{heatmapSpecies[0]}</i>
+                                <span className="inline-block h-3 w-32 rounded-sm" style={{ background: speciesMixGradient(heatmapSpecies) }} />
+                                <i>{heatmapSpecies[heatmapSpecies.length - 1]}</i>
+                                <span className="text-gray-600 dark:text-gray-400">· in-between colors are a mix · fainter means fewer observations</span>
+                            </span>
+                        </>
+                    )}
+                    {timeSlider && (
+                        <>
+                            <span className="text-gray-600 dark:text-gray-400">Time:</span>
+                            <TimeRangeSlider {...timeSlider} />
+                        </>
+                    )}
                 </div>
-            )}
+            </div>
 
             <div className="relative flex-1 min-h-0 overflow-hidden rounded">
                 {filteredToNothing && (
