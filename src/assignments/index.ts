@@ -9,6 +9,7 @@ import { DistanceFieldWaves } from './week-07/DistanceFieldWaves';
 import { ProjectV2 } from './week-08/ProjectV2';
 import { ProjectV3 } from './week-10/ProjectV3';
 import { ProjectV3 as Week11 } from './week-11/ProjectV3';
+import { ProjectV4 as Week12 } from './week-12/ProjectV4';
 
 export interface Assignment {
   id: string;
@@ -66,9 +67,14 @@ export const assignments: Assignment[] = [
     id: '11',
     name: 'Week 11',
     component: Week11
+  },
+  {
+    id: '12',
+    name: 'Week 12 (Semi-final version)',
+    component: Week12
   }
 ];
 
 export const assignmentsMap = new Map(assignments.map((ex) => [ex.id, ex]));
 
-export const defaultAssignment = '11';
+export const defaultAssignment = '12';
