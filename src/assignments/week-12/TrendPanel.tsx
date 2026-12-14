@@ -45,7 +45,12 @@ export interface TrendPanelProps {
     onRangeChange: (range: MonthRange) => void;
     // Years with so few records in the whole dataset that their counts say little.
     fewRecordYears: Set<number>;
-    // Whether the counted area follows the map, or is locked to where it was.
+    // What area is being counted, e.g. "the visible map area" or a state's name.
+    areaLabel: string;
+    // When given, a button next to the area label clears the area back to everything.
+    onClearArea?: () => void;
+    // Whether to offer locking the area (only meaningful while it follows the map), and its state.
+    showLock: boolean;
     locked: boolean;
     onLockedChange: (locked: boolean) => void;
     // Hovering a species in the panel's legend previews it on the map.
@@ -73,23 +78,36 @@ export function TrendPanel(props: TrendPanelProps) {
                 <>
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-gray-200 px-3 py-2 dark:border-gray-700">
                         <h2 className="font-semibold">Observations by year</h2>
-                        <span className="text-gray-600 dark:text-gray-400">
-                            {props.locked ? "in the locked area" : "in the visible map area"}
+                        <span className="flex items-center gap-1 text-gray-600 dark:text-gray-400">
+                            in {props.areaLabel}
+                            {props.onClearArea && (
+                                <button
+                                    type="button"
+                                    aria-label="Show all states"
+                                    title="Show all states"
+                                    className="flex h-5 w-5 cursor-pointer items-center justify-center rounded-full text-base leading-none hover:bg-gray-100 hover:text-gray-900 dark:hover:bg-gray-800 dark:hover:text-gray-100"
+                                    onClick={props.onClearArea}
+                                >
+                                    ×
+                                </button>
+                            )}
                         </span>
-                        <label className="ml-auto flex cursor-pointer items-center gap-1 text-gray-600 dark:text-gray-400">
-                            <input
-                                type="checkbox"
-                                checked={props.locked}
-                                onChange={(e) => props.onLockedChange(e.target.checked)}
-                                className="cursor-pointer accent-black dark:accent-white"
-                            />
-                            Lock to this area
-                        </label>
+                        {props.showLock && (
+                            <label className="ml-auto flex cursor-pointer items-center gap-1 text-gray-600 dark:text-gray-400">
+                                <input
+                                    type="checkbox"
+                                    checked={props.locked}
+                                    onChange={(e) => props.onLockedChange(e.target.checked)}
+                                    className="cursor-pointer accent-black dark:accent-white"
+                                />
+                                Lock to this area
+                            </label>
+                        )}
                         <button
                             type="button"
                             aria-label="Collapse the trend panel"
                             title="Collapse"
-                            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded text-lg leading-none text-gray-500 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-100"
+                            className={`flex h-6 w-6 cursor-pointer items-center justify-center rounded text-lg leading-none text-gray-500 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-100 ${props.showLock ? "" : "ml-auto"}`}
                             onClick={toggle}
                         >
                             »
@@ -97,7 +115,7 @@ export function TrendPanel(props: TrendPanelProps) {
                     </div>
                     <TrendChart {...props} />
                     <p className="px-3 pb-2 text-xs text-gray-500 dark:text-gray-400">
-                        Drag across the chart to pick years; the map follows. Citizen-science records, not a
+                        Drag across the chart to pick years; everything else follows. Citizen-science records, not a
                         census —{" "}
                         <button
                             type="button"

@@ -2,23 +2,13 @@ import { useMemo, useState } from 'react';
 import * as d3 from 'd3';
 import { useDimensions } from '../../helpers/useDimensions';
 import type { CottontailRow } from './types';
-import { speciesColor } from './species';
-import { TimeRangeSlider } from './TimeRangeSlider';
-import { useTimeFilter } from './useTimeFilter';
+import { speciesColor, speciesInfo } from './species';
+import type { Filter } from './filters';
 
 interface BreakdownEntry {
     stateProvince: string;
     species: string;
     count: number;
-}
-
-interface Summary {
-    rows: number;
-    states: string[];
-    species: string[];
-    breakdown: BreakdownEntry[];
-    // Largest count over the whole dataset, so the y-axis stays put as the time filter changes.
-    maxCount: number;
 }
 
 // Rows missing a state or species don't tell us much, so leave them out.
@@ -33,30 +23,27 @@ function barPath(x: number, y: number, width: number, height: number, radius: nu
     return `M${x},${y + height}V${y + r}Q${x},${y} ${x + r},${y}H${x + width - r}Q${x + width},${y} ${x + width},${y + r}V${y + height}Z`;
 }
 
-export function SpeciesBarChart({ data }: { data: CottontailRow[] | null }) {
-    // This tab's own time range, independent of the Geography tab.
-    const { filtered, timeSlider } = useTimeFilter(data);
+interface SpeciesBarChartProps {
+    // The observations to count: already narrowed by the page's filters and time range.
+    rows: CottontailRow[];
+    // Every observation, so states, species and the axis don't change as filters do.
+    allData: CottontailRow[] | null;
+    // A filter being previewed elsewhere on the page; a species preview dims the other species.
+    preview: Filter | null;
+    // The state whose trend the page is showing, picked by clicking its bars.
+    selectedState: string | null;
+    onSelectState: (state: string | null) => void;
+}
+
+// Observations per state, one bar per species. Clicking a state picks it for the trend panel.
+export function SpeciesBarChart({ rows, allData, preview, selectedState, onSelectState }: SpeciesBarChartProps) {
     const { ref: divRef, dimensions } = useDimensions();
     const [hovered, setHovered] = useState<BreakdownEntry | null>(null);
-    const [hoveredSpecies, setHoveredSpecies] = useState<string | null>(null);
-    const [hiddenSpecies, setHiddenSpecies] = useState<Set<string>>(new Set());
-
-    const toggleSpecies = (species: string) => {
-        setHiddenSpecies((prev) => {
-            const next = new Set(prev);
-            if (next.has(species)) next.delete(species);
-            else next.add(species);
-            return next;
-        });
-        // A bar that's removed while hovered never gets onMouseLeave, so clear it here
-        // or it keeps dimming the other bars and showing its tooltip.
-        setHovered((h) => (h?.species === species ? null : h));
-    };
 
     // The states, species and axis come from the whole dataset, so bars don't reorder, change
-    // color or rescale while the time filter is dragged.
+    // color, move or rescale as the filters and time range change.
     const categories = useMemo(() => {
-        const known = (data ?? []).filter(isKnown);
+        const known = (allData ?? []).filter(isKnown);
         const stateTotals = d3.rollup(known, (v) => v.length, (d) => d.stateProvince);
         const counts = d3.rollup(known, (v) => v.length, (d) => d.stateProvince, (d) => d.species);
 
@@ -67,168 +54,144 @@ export function SpeciesBarChart({ data }: { data: CottontailRow[] | null }) {
             species: Array.from(new Set(known.map((d) => d.species))).sort(d3.ascending),
             maxCount: d3.max(counts.values(), (bySpecies) => d3.max(bySpecies.values())) ?? 0
         };
-    }, [data]);
+    }, [allData]);
 
-    const summary = useMemo<Summary | null>(() => {
-        if (!data || !filtered) return null;
-
-        const known = filtered.filter(isKnown);
-        const counts = d3.rollup(known, (v) => v.length, (d) => d.stateProvince, (d) => d.species);
-
-        const breakdown: BreakdownEntry[] = [];
+    const breakdown = useMemo(() => {
+        const counts = d3.rollup(rows.filter(isKnown), (v) => v.length, (d) => d.stateProvince, (d) => d.species);
+        const entries: BreakdownEntry[] = [];
         for (const stateProvince of categories.states) {
             for (const [sp, count] of counts.get(stateProvince) ?? []) {
-                breakdown.push({ stateProvince, species: sp, count });
+                entries.push({ stateProvince, species: sp, count });
             }
         }
-
-        return {
-            rows: known.length,
-            ...categories,
-            breakdown
-        };
-    }, [data, filtered, categories]);
-
-    const colorFor = (species: string) => speciesColor(species);
+        return entries;
+    }, [rows, categories]);
 
     const innerWidth = Math.max(0, dimensions.width - MARGIN.left - MARGIN.right);
     const innerHeight = Math.max(0, dimensions.height - MARGIN.top - MARGIN.bottom);
 
-    const scales = useMemo(() => {
+    const { x, xSpecies, y } = useMemo(() => {
         const x = d3.scaleBand()
-            .domain(summary?.states || [])
+            .domain(categories.states)
             .range([0, innerWidth])
             .paddingInner(0.2)
             .paddingOuter(0.1);
 
-        // Only visible species get a slot, so the remaining bars close up the gap.
-        const visibleSpecies = summary?.species.filter((sp) => !hiddenSpecies.has(sp)) || [];
-
+        // Every species keeps its slot even when filtered out, so bars stay where they are.
         // Cap the bar width so the marks stay thin on wide screens.
-        const groupWidth = Math.min(x.bandwidth(), MAX_BAR_WIDTH * (visibleSpecies.length || 1));
+        const groupWidth = Math.min(x.bandwidth(), MAX_BAR_WIDTH * (categories.species.length || 1));
         const xSpecies = d3.scaleBand()
-            .domain(visibleSpecies)
+            .domain(categories.species)
             .range([(x.bandwidth() - groupWidth) / 2, (x.bandwidth() + groupWidth) / 2])
             .paddingInner(0.08);
 
         // Log scale so the small counts (2-6) are visible next to the large ones (4,000+).
         // Every count is at least 1, so bars start at y = 1.
         const y = d3.scaleLog()
-            .domain([1, summary?.maxCount || 10])
+            .domain([1, categories.maxCount || 10])
             .nice()
             .range([innerHeight, 0]);
 
         return { x, xSpecies, y };
-    }, [summary, hiddenSpecies, innerWidth, innerHeight]);
+    }, [categories, innerWidth, innerHeight]);
 
-    const { x, xSpecies, y } = scales;
+    // A species previewed from the filters or the trend legend highlights its bars.
+    const previewSpecies = preview?.kind === "species" ? preview.species : null;
 
-    // The species being highlighted, from either a hovered bar or a hovered legend entry.
-    // Hovering a hidden species' legend entry highlights nothing, since it has no bars.
-    const legendSpecies = hoveredSpecies && !hiddenSpecies.has(hoveredSpecies) ? hoveredSpecies : null;
-    const activeSpecies = hovered?.species ?? legendSpecies;
+    const opacityOf = (d: BreakdownEntry) => {
+        // A hovered bar highlights only itself; a previewed species highlights all of its bars.
+        if (hovered ? hovered !== d : !!previewSpecies && previewSpecies !== d.species) return 0.25;
+        // Other states step back while one is picked.
+        if (selectedState && selectedState !== d.stateProvince) return 0.45;
+        return 1;
+    };
+
+    const toggleState = (state: string) => onSelectState(selectedState === state ? null : state);
 
     return (
-        <div className="flex flex-col w-full h-full gap-2">
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
-                <span>Rows: {d3.format(",")(summary?.rows || 0)}</span>
-                {summary?.species.map((sp) => {
-                    const isHidden = hiddenSpecies.has(sp);
-                    return (
-                        <button
-                            key={sp}
-                            type="button"
-                            aria-pressed={!isHidden}
-                            title={isHidden ? "Show species" : "Hide species"}
-                            className={`flex items-center gap-1 cursor-pointer ${isHidden ? "line-through text-gray-400 dark:text-gray-500" : ""}`}
-                            onClick={() => toggleSpecies(sp)}
-                            onMouseEnter={() => setHoveredSpecies(sp)}
-                            onMouseLeave={() => setHoveredSpecies(null)}
-                            style={{
-                                opacity: activeSpecies && activeSpecies !== sp ? 0.25 : 1,
-                                transition: "opacity 150ms"
-                            }}
-                        >
-                            <span
-                                className="inline-block w-3 h-3 rounded-sm"
-                                style={{ background: isHidden ? "var(--color-chart-axis)" : colorFor(sp) }}
-                            />
-                            <i>{sp}</i>
-                        </button>
-                    );
-                })}
-            </div>
+        <div ref={divRef} className="relative h-full min-h-64 w-full">
+            <svg
+                className="absolute inset-0 w-full h-full"
+                role="img"
+                aria-label="Cottontail observations by state and species. Click a state to show its trend."
+            >
+                <g transform={`translate(${MARGIN.left}, ${MARGIN.top})`}>
+                    {y.ticks().filter((t) => Number.isInteger(Math.log10(t))).map((t) => (
+                        <g key={t} transform={`translate(0, ${y(t)})`}>
+                            <line x2={innerWidth} className="stroke-chart-grid" />
+                            <text x={-8} dy="0.32em" textAnchor="end" fontSize={12} className="fill-chart-muted">
+                                {d3.format(",")(t)}
+                            </text>
+                        </g>
+                    ))}
 
-            {timeSlider && (
-                <div className="text-sm">
-                    <TimeRangeSlider {...timeSlider} />
+                    {/* One click target per state, its whole column, behind the bars. */}
+                    {categories.states.map((s) => (
+                        <rect
+                            key={s}
+                            x={x(s)!}
+                            width={x.bandwidth()}
+                            height={innerHeight}
+                            className={selectedState === s ? "fill-chart-grid" : "fill-transparent"}
+                            opacity={selectedState === s ? 0.6 : 1}
+                            cursor="pointer"
+                            onClick={() => toggleState(s)}
+                        />
+                    ))}
+
+                    {breakdown.map((d) => {
+                        const bx = x(d.stateProvince)! + xSpecies(d.species)!;
+                        const by = y(d.count);
+                        return (
+                            <path
+                                key={`${d.stateProvince}-${d.species}`}
+                                d={barPath(bx, by, xSpecies.bandwidth(), innerHeight - by, 4)}
+                                fill={speciesColor(d.species)}
+                                opacity={opacityOf(d)}
+                                style={{ transition: "opacity 150ms" }}
+                                cursor="pointer"
+                                onMouseEnter={() => setHovered(d)}
+                                onMouseLeave={() => setHovered(null)}
+                                onClick={() => toggleState(d.stateProvince)}
+                            />
+                        );
+                    })}
+
+                    <line y1={innerHeight} y2={innerHeight} x2={innerWidth} className="stroke-chart-axis" />
+                    {categories.states.map((s) => (
+                        <text
+                            key={s}
+                            x={x(s)! + x.bandwidth() / 2}
+                            y={innerHeight + 20}
+                            textAnchor="middle"
+                            fontSize={12}
+                            fontWeight={selectedState === s ? 700 : 400}
+                            className="fill-chart-label"
+                            cursor="pointer"
+                            onClick={() => toggleState(s)}
+                        >
+                            {s}
+                        </text>
+                    ))}
+                </g>
+            </svg>
+
+            {hovered && (
+                <div
+                    className="absolute pointer-events-none whitespace-nowrap rounded bg-white px-2 py-1 text-sm text-black shadow dark:bg-gray-800 dark:text-gray-100"
+                    style={{
+                        left: MARGIN.left + x(hovered.stateProvince)! + xSpecies(hovered.species)! + xSpecies.bandwidth() / 2,
+                        top: MARGIN.top + y(hovered.count),
+                        transform: "translate(-50%, calc(-100% - 8px))"
+                    }}
+                >
+                    <div>{hovered.stateProvince}</div>
+                    <div>{speciesInfo(hovered.species).commonName}: {d3.format(",")(hovered.count)}</div>
+                    <div className="text-xs text-gray-500 dark:text-gray-400">
+                        {selectedState === hovered.stateProvince ? "Click to stop showing its trend" : "Click to show this state's trend"}
+                    </div>
                 </div>
             )}
-
-            <div ref={divRef} className="relative flex-1 min-h-0">
-                <svg
-                    className="absolute inset-0 w-full h-full"
-                    role="img"
-                    aria-label="Cottontail observations by state and species"
-                >
-                    <g transform={`translate(${MARGIN.left}, ${MARGIN.top})`}>
-                        {y.ticks().filter((t) => Number.isInteger(Math.log10(t))).map((t) => (
-                            <g key={t} transform={`translate(0, ${y(t)})`}>
-                                <line x2={innerWidth} className="stroke-chart-grid" />
-                                <text x={-8} dy="0.32em" textAnchor="end" fontSize={12} className="fill-chart-muted">
-                                    {d3.format(",")(t)}
-                                </text>
-                            </g>
-                        ))}
-
-                        {summary?.breakdown.filter((d) => !hiddenSpecies.has(d.species)).map((d) => {
-                            const bx = x(d.stateProvince)! + xSpecies(d.species)!;
-                            const by = y(d.count);
-                            // A hovered bar highlights only itself; a hovered legend entry highlights all of its species' bars.
-                            const isDimmed = hovered ? hovered !== d : !!legendSpecies && legendSpecies !== d.species;
-                            return (
-                                <path
-                                    key={`${d.stateProvince}-${d.species}`}
-                                    d={barPath(bx, by, xSpecies.bandwidth(), innerHeight - by, 4)}
-                                    fill={colorFor(d.species)}
-                                    opacity={isDimmed ? 0.25 : 1}
-                                    style={{ transition: "opacity 150ms" }}
-                                    onMouseEnter={() => setHovered(d)}
-                                    onMouseLeave={() => setHovered(null)}
-                                />
-                            );
-                        })}
-
-                        <line y1={innerHeight} y2={innerHeight} x2={innerWidth} className="stroke-chart-axis" />
-                        {summary?.states.map((s) => (
-                            <text
-                                key={s}
-                                x={x(s)! + x.bandwidth() / 2}
-                                y={innerHeight + 20}
-                                textAnchor="middle"
-                                fontSize={12}
-                                className="fill-chart-label"
-                            >
-                                {s}
-                            </text>
-                        ))}
-                    </g>
-                </svg>
-
-                {hovered && (
-                    <div
-                        className="absolute pointer-events-none whitespace-nowrap rounded bg-white px-2 py-1 text-sm text-black shadow dark:bg-gray-800 dark:text-gray-100"
-                        style={{
-                            left: MARGIN.left + x(hovered.stateProvince)! + xSpecies(hovered.species)! + xSpecies.bandwidth() / 2,
-                            top: MARGIN.top + y(hovered.count),
-                            transform: "translate(-50%, calc(-100% - 8px))"
-                        }}
-                    >
-                        <div>{hovered.stateProvince}</div>
-                        <div><i>{hovered.species}</i>: {d3.format(",")(hovered.count)}</div>
-                    </div>
-                )}
-            </div>
         </div>
     );
 }

@@ -7,12 +7,11 @@ import { merge } from 'topojson-client';
 import type { GeometryCollection, Topology } from 'topojson-specification';
 import statesTopology from 'us-atlas/states-10m.json';
 import type { CottontailRow } from './types';
-import { isGenusOnly, speciesColor, speciesInfo } from './species';
+import { isGenusOnly, speciesColor } from './species';
 import { DensityHeatmap } from './DensityHeatmap';
-import { TimeRangeSlider } from './TimeRangeSlider';
-import { useTimeFilter } from './useTimeFilter';
-import { TrendPanel } from './TrendPanel';
 import { MapLegendCard } from './MapLegendCard';
+import { BADGE_SIZE, BADGE_URLS, type BadgeKind } from './badges';
+import { JUVENILE, hasLivingPhoto, type Area, type Filter } from './filters';
 import { useTheme } from '../../helpers/theme';
 
 const MAPS_API_KEY: string = import.meta.env.VITE_GOOGLE_MAPS_API_KEY;
@@ -50,13 +49,6 @@ function signedArea(ring: google.maps.LatLngLiteral[]) {
     }
     return sum / 2;
 }
-
-// An area of the map, as plain numbers so it can be compared and stored in state.
-type Area = { north: number; south: number; east: number; west: number };
-
-const inArea = (d: CottontailRow, a: Area) =>
-    d.decimalLatitude <= a.north && d.decimalLatitude >= a.south &&
-    d.decimalLongitude <= a.east && d.decimalLongitude >= a.west;
 
 // Reports the area the map shows each time it settles after a pan or zoom.
 // Must be rendered inside <GoogleMap> so useMap() finds the map.
@@ -122,44 +114,10 @@ interface PointProps extends BadgeFlags {
     species: string;
 }
 
-// Whether the tooltip can show a photo: only of living cottontails, so nobody is shown a dead
-// bunny, and only licensed photos, since unlicensed ones aren't in the open-data bucket.
-const hasLivingPhoto = (d: CottontailRow) => d.isAlive === true && d.photoLicenseCode !== null;
-
-// iNaturalist's "Juvenile" life stage value.
-const JUVENILE = 8;
-
 // Radius in pixels of a single observation's dot, and of a cluster of `count` observations
 // (grows slowly with count so big clusters don't cover the map).
 const POINT_RADIUS = 4;
 const clusterRadius = (count: number) => 8 + 2 * Math.log2(count);
-
-// Badges are small dark circles with a white glyph, sitting on the upper edge of a dot or cluster:
-// the camera at the upper right, the juvenile "J" at the upper left.
-type BadgeKind = "photo" | "juvenile";
-const BADGE_SIZE = 13;
-const BADGE_GLYPHS: Record<BadgeKind, (c: number) => string> = {
-    photo: (c) =>
-        `<rect x="${c - 3}" y="${c - 1.5}" width="6" height="4" rx="0.8" fill="#ffffff"/>` +
-        `<rect x="${c - 1}" y="${c - 2.6}" width="2" height="1.4" rx="0.3" fill="#ffffff"/>` +
-        `<circle cx="${c}" cy="${c + 0.5}" r="1.2" fill="#1f2937"/>`,
-    juvenile: (c) =>
-        `<text x="${c}" y="${c + 3}" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" ` +
-        `font-size="8.5" font-weight="700" fill="#ffffff">J</text>`
-};
-
-function badgeSvgUrl(kind: BadgeKind) {
-    const c = BADGE_SIZE / 2;
-    const svg =
-        `<svg xmlns="http://www.w3.org/2000/svg" width="${BADGE_SIZE}" height="${BADGE_SIZE}" viewBox="0 0 ${BADGE_SIZE} ${BADGE_SIZE}">` +
-        `<circle cx="${c}" cy="${c}" r="${c - 1}" fill="#1f2937" stroke="#ffffff" stroke-width="1"/>` +
-        BADGE_GLYPHS[kind](c) +
-        `</svg>`;
-    return `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(svg)}`;
-}
-
-// For the legend.
-const BADGE_URLS: Record<BadgeKind, string> = { photo: badgeSvgUrl("photo"), juvenile: badgeSvgUrl("juvenile") };
 
 // A badge as a map icon, placed against a dot or cluster of the given radius. The badge is its
 // own feature at the same location, so the anchor shifts it up and to the side, onto the edge.
@@ -741,25 +699,6 @@ function MapModeToggle({ mode, onModeChange }: { mode: MapMode; onModeChange: (m
 // has no color, so skip both.
 const isMappable = (d: CottontailRow) => d.decimalLatitude && d.decimalLongitude && d.species !== "Unknown";
 
-// Characteristics an observation can be filtered on, matching the map's badges.
-type Trait = "photo" | "juvenile";
-const TRAITS: Record<Trait, { label: string; test: (d: CottontailRow) => boolean }> = {
-    photo: { label: "has a photo", test: hasLivingPhoto },
-    juvenile: { label: "juvenile", test: (d) => d.lifeStage === JUVENILE }
-};
-
-type Filter = { kind: "species"; species: string } | { kind: "trait"; trait: Trait };
-
-const filterKey = (f: Filter) => (f.kind === "species" ? `species:${f.species}` : `trait:${f.trait}`);
-
-// Species filters widen each other (any of the chosen species), while traits narrow
-// (every chosen trait), so "floridanus + transitionalis + juvenile" means juveniles of either.
-function matchesFilters(d: CottontailRow, filters: Filter[]) {
-    const species = filters.filter((f) => f.kind === "species");
-    if (species.length > 0 && !species.some((f) => f.species === d.species)) return false;
-    return filters.every((f) => f.kind !== "trait" || TRAITS[f.trait].test(d));
-}
-
 // Whether a dot, cluster or badge on the map matches a filter. A cluster matches a trait if any
 // observation in it has the trait, the same rule that gives it the trait's badge.
 function featureMatches(feature: google.maps.Data.Feature, filter: Filter) {
@@ -767,295 +706,72 @@ function featureMatches(feature: google.maps.Data.Feature, filter: Filter) {
     return Boolean(feature.getProperty(filter.trait === "photo" ? "hasPhoto" : "hasJuvenile"));
 }
 
-interface LegendToggleProps {
-    pressed: boolean;
-    onClick: () => void;
-    // Hovering (or focusing) an entry previews its filter on the map.
-    onPreview: (previewing: boolean) => void;
-    children: ReactNode;
+interface GeographyMapProps {
+    // The observations to show: already narrowed by the page's filters and time range.
+    points: CottontailRow[];
+    // Every observation, so species colors and drawing order don't change as filters do.
+    allData: CottontailRow[] | null;
+    // A filter being previewed elsewhere on the page: what doesn't match it is faded.
+    preview: Filter | null;
+    // Called with the area the map shows each time it settles. Should be a stable function.
+    onViewAreaChange: (area: Area) => void;
 }
 
-// Legend entries double as filter toggles; a pressed one is highlighted.
-function LegendToggle({ pressed, onClick, onPreview, children }: LegendToggleProps) {
-    return (
-        <button
-            type="button"
-            aria-pressed={pressed}
-            title={pressed ? "Remove this filter" : "Filter to this"}
-            onMouseEnter={() => onPreview(true)}
-            onMouseLeave={() => onPreview(false)}
-            onFocus={() => onPreview(true)}
-            onBlur={() => onPreview(false)}
-            // The negative margins cancel the padding, so the pill's highlight doesn't make the
-            // legend row taller (or wider) than the plain heatmap legend.
-            className={`-mx-1.5 -my-0.5 flex cursor-pointer items-center gap-1 rounded-full px-1.5 py-0.5 ${
-                pressed
-                    ? "bg-gray-200 ring-1 ring-gray-400 dark:bg-gray-700 dark:ring-gray-500"
-                    : "hover:bg-gray-100 dark:hover:bg-gray-800"
-            }`}
-            onClick={onClick}
-        >
-            {children}
-        </button>
-    );
-}
-
-export function GeographyMap({ data }: { data: CottontailRow[] | null }) {
+// The map view: observations as points or a heatmap.
+export function GeographyMap({ points, allData, preview, onViewAreaChange }: GeographyMapProps) {
     const [mode, setMode] = useState<MapMode>("points");
     const { theme } = useTheme();
-    // This tab's own time range, independent of the Bars tab. The slider and the trend chart's
-    // brush both edit it.
-    const { filtered, timeSlider, extent, range, setRange } = useTimeFilter(data);
-
-    // The area the trend panel counts: whatever the map shows, unless it's been locked in place.
-    const [viewArea, setViewArea] = useState<Area | null>(null);
-    const [lockedArea, setLockedArea] = useState<Area | null>(null);
-    const trendArea = lockedArea ?? viewArea;
-
-    // Opened from the trend panel's note, as well as by clicking it.
-    const [aboutOpen, setAboutOpen] = useState(false);
 
     // From all observations, not just the visible ones, so each species keeps its color when filtered.
     const species = useMemo(
-        () => Array.from(new Set((data ?? []).filter(isMappable).map((d) => d.species))).sort(d3.ascending),
-        [data]
+        () => Array.from(new Set((allData ?? []).filter(isMappable).map((d) => d.species))).sort(d3.ascending),
+        [allData]
     );
     // Most observed first, the order the points layer draws them in. Also from all observations,
     // so filtering doesn't reorder them (which would restyle every marker).
     const drawOrder = useMemo(() => {
-        const counts = d3.rollup((data ?? []).filter(isMappable), (v) => v.length, (d) => d.species);
+        const counts = d3.rollup((allData ?? []).filter(isMappable), (v) => v.length, (d) => d.species);
         return [...species].sort((a, b) => (counts.get(b) ?? 0) - (counts.get(a) ?? 0));
-    }, [data, species]);
-    // In the order they were added, so "Undo last filter" can take off the newest.
-    const [filters, setFilters] = useState<Filter[]>([]);
-    const isActive = (f: Filter) => filters.some((g) => filterKey(g) === filterKey(f));
-    const removeFilter = (f: Filter) => setFilters((fs) => fs.filter((g) => filterKey(g) !== filterKey(f)));
-    const toggleFilter = (f: Filter) => (isActive(f) ? removeFilter(f) : setFilters((fs) => [...fs, f]));
+    }, [allData, species]);
 
-    // The filter whose legend entry is hovered or focused.
-    const [preview, setPreview] = useState<Filter | null>(null);
-    // Leaving only clears the preview if it's still this entry's, in case another entry was entered first.
-    const previewFilter = (f: Filter) => (previewing: boolean) =>
-        setPreview((p) => (previewing ? f : p && filterKey(p) === filterKey(f) ? null : p));
-
-    const visiblePoints = useMemo(
-        () => (filtered ?? []).filter((d) => isMappable(d) && matchesFilters(d, filters)),
-        [filtered, filters]
-    );
+    const mappable = useMemo(() => points.filter(isMappable), [points]);
 
     // The heatmap mixes species colors by share, so observations not identified to a species
     // are left out of it rather than diluting the mix.
     const heatmapSpecies = useMemo(() => species.filter((sp) => !isGenusOnly(sp)), [species]);
-    // Filters are only offered in points mode for now, so the heatmap ignores them. They're kept,
-    // though, and apply again on switching back to points.
-    const heatmapPoints = useMemo(
-        () => (filtered ?? []).filter((d) => isMappable(d) && !isGenusOnly(d.species)),
-        [filtered]
-    );
-    const shownCount = mode === "points" ? visiblePoints.length : heatmapPoints.length;
-    // What the count is out of: everything this mode could show, with no filters or time range.
-    const totalCount = useMemo(() => {
-        const mappable = (data ?? []).filter(isMappable);
-        return {
-            points: mappable.length,
-            heatmap: mappable.filter((d) => !isGenusOnly(d.species)).length
-        };
-    }, [data]);
-    const formatCount = d3.format(",");
-    const total = formatCount(totalCount[mode]);
-    // Only once the data has loaded, and only when filters are on, since that's what the warning offers to undo.
-    const filteredToNothing = mode === "points" && data !== null && filters.length > 0 && shownCount === 0;
-
-    // What the trend panel counts: the same observations as the map (with the same filters in
-    // points mode), limited to the counted area, but across every year, since the chart shows
-    // them all and marks the selected years on top. Only observations identified to species.
-    const trendRows = useMemo(() => {
-        if (!trendArea) return [];
-        return (data ?? []).filter((d) =>
-            isMappable(d) && !isGenusOnly(d.species) && inArea(d, trendArea) &&
-            (mode === "heatmap" || matchesFilters(d, filters))
-        );
-    }, [data, trendArea, mode, filters]);
-
-    // Years with fewer than 50 records in the whole dataset, whose counts say little.
-    const fewRecordYears = useMemo(() => {
-        const perYear = d3.rollup(data ?? [], (v) => v.length, (d) => d.year);
-        const [first, last] = d3.extent(perYear.keys());
-        if (first === undefined || last === undefined) return new Set<number>();
-        // Including the years with no records at all.
-        return new Set(d3.range(first, last + 1).filter((year) => (perYear.get(year) ?? 0) < 50));
-    }, [data]);
-
-    const changeMode = (next: MapMode) => {
-        // The hovered legend entry disappears without a mouseleave, so drop its preview here.
-        setPreview(null);
-        setMode(next);
-    };
+    const heatmapPoints = useMemo(() => mappable.filter((d) => !isGenusOnly(d.species)), [mappable]);
 
     return (
-        <div className="flex flex-col w-full h-full gap-2">
-            <div className="text-sm">
-                <p className="text-base font-medium">
-                    Where have Eastern and New England cottontails been observed, and how has that changed over time?
-                </p>
-                <details open={aboutOpen} onToggle={(e) => setAboutOpen(e.currentTarget.open)} className="mt-0.5">
-                    <summary className="w-fit cursor-pointer text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100">
-                        About this data
-                    </summary>
-                    <ul className="mt-1 max-w-3xl list-disc space-y-0.5 pl-5 text-gray-700 dark:text-gray-300">
-                        <li>
-                            These are citizen-science observations from iNaturalist. They show where people
-                            happened to look and upload a sighting, not where cottontails live, and not how many there are.
-                        </li>
-                        <li>
-                            The two species are very hard to tell apart in photos, so New England cottontails are
-                            probably under-identified, and some "Eastern" records may be New England cottontails.
-                        </li>
-                        <li>
-                            iNaturalist grew enormously after about 2015, so rising counts mostly reflect more people
-                            using it. Earlier years have few records.
-                        </li>
-                    </ul>
-                </details>
-            </div>
-
-            <MapModeToggle mode={mode} onModeChange={changeMode} />
-
-            <div className="flex flex-col gap-y-1 text-sm">
-                <span>
-                    {/* As wide as the total, so the text after it stays put as the count changes.
-                        Left-aligned, so the line starts flush with the rows below. */}
-                    <span className="inline-block tabular-nums" style={{ minWidth: `${total.length}ch` }}>
-                        {formatCount(shownCount)}
-                    </span>
-                    {" "}of {total} observations
-                </span>
-                {/* One labeled row per control, with the labels in their own column so every
-                    row's contents start at the same place. */}
-                <div className="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-1">
-                    {mode === "points" ? (
-                        <>
-                            <span className="text-gray-600 dark:text-gray-400">Species:</span>
-                            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-                                {species.map((sp) => {
-                                    const f: Filter = { kind: "species", species: sp };
-                                    return (
-                                        <LegendToggle key={sp} pressed={isActive(f)} onClick={() => toggleFilter(f)} onPreview={previewFilter(f)}>
-                                            <span className="inline-block w-3 h-3 rounded-full" style={{ background: speciesColor(sp) }} />
-                                            {speciesInfo(sp).commonName}
-                                            {!isGenusOnly(sp) && <i className="text-gray-500 dark:text-gray-400">{sp}</i>}
-                                        </LegendToggle>
-                                    );
-                                })}
-                            </div>
-                            <span className="text-gray-600 dark:text-gray-400">Traits:</span>
-                            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-                                {(Object.keys(TRAITS) as Trait[]).map((trait) => {
-                                    const f: Filter = { kind: "trait", trait };
-                                    return (
-                                        <LegendToggle key={trait} pressed={isActive(f)} onClick={() => toggleFilter(f)} onPreview={previewFilter(f)}>
-                                            <img src={BADGE_URLS[trait]} alt="" className="h-[13px] w-[13px]" />
-                                            <span className="text-gray-600 dark:text-gray-400">
-                                                {TRAITS[trait].label}
-                                            </span>
-                                        </LegendToggle>
-                                    );
-                                })}
-                            </div>
-                        </>
-                    ) : heatmapSpecies.length > 0 && (
-                        <>
-                            <span className="text-gray-600 dark:text-gray-400">Species:</span>
-                            <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                                <span>{speciesInfo(heatmapSpecies[0]).commonName}</span>
-                                <span className="inline-block h-3 w-32 rounded-sm" style={{ background: speciesMixGradient(heatmapSpecies) }} />
-                                <span>{speciesInfo(heatmapSpecies[heatmapSpecies.length - 1]).commonName}</span>
-                                <span className="text-gray-600 dark:text-gray-400">· in-between colors are a mix · fainter means fewer observations</span>
-                            </span>
-                        </>
-                    )}
-                    {timeSlider && (
-                        <>
-                            <span className="text-gray-600 dark:text-gray-400">Time:</span>
-                            <TimeRangeSlider {...timeSlider} />
-                        </>
-                    )}
-                </div>
-            </div>
-
-            {/* The map, with the trend panel beside it (below it on narrow screens). */}
-            <div className="flex flex-1 min-h-0 flex-col gap-2 lg:flex-row">
-                <div className="relative flex-1 min-h-64 overflow-hidden rounded">
-                    <MapLegendCard
-                        mode={mode}
-                        species={species}
-                        heatmapSpecies={heatmapSpecies}
-                        // No gradient until the data (and so the species) has loaded.
-                        heatmapGradient={heatmapSpecies.length > 0 ? speciesMixGradient(heatmapSpecies) : ""}
-                        badgeUrls={BADGE_URLS}
-                    />
-                    {filteredToNothing && (
-                        // Floats over the top of the map; the map underneath stays usable.
-                        <div className="pointer-events-none absolute inset-x-0 top-4 z-10 flex justify-center px-4">
-                            <div
-                                role="status"
-                                className="pointer-events-auto flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-900 shadow-lg dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100"
-                            >
-                                <span>
-                                    <span aria-hidden="true">⚠ </span>
-                                    No observations match {filters.length === 1 ? "this filter" : "this combination of filters"} in
-                                    the selected time range.
-                                </span>
-                                <button
-                                    type="button"
-                                    className="cursor-pointer font-medium underline underline-offset-2 hover:text-amber-950 dark:hover:text-white"
-                                    onClick={() => setFilters((fs) => fs.slice(0, -1))}
-                                >
-                                    Undo last filter
-                                </button>
-                                <button
-                                    type="button"
-                                    className="cursor-pointer font-medium underline underline-offset-2 hover:text-amber-950 dark:hover:text-white"
-                                    onClick={() => setFilters([])}
-                                >
-                                    Clear all
-                                </button>
-                            </div>
-                        </div>
-                    )}
-                    <APIProvider apiKey={MAPS_API_KEY}>
-                        <GoogleMap
-                            // Google only reads the color scheme when the map is created, so a new
-                            // theme means a new map (which also resets the view to New England).
-                            key={theme}
-                            colorScheme={theme === "dark" ? ColorScheme.DARK : ColorScheme.LIGHT}
-                            defaultBounds={NEW_ENGLAND_BOUNDS}
-                            gestureHandling="greedy"
-                            style={{ width: "100%", height: "100%" }}
-                        >
-                            <RegionMask />
-                            <ViewportReporter onChange={setViewArea} />
-                            {mode === "points"
-                                ? <ObservationLayer points={visiblePoints} species={drawOrder} preview={preview} />
-                                : <DensityHeatmap points={heatmapPoints} species={heatmapSpecies} />}
-                        </GoogleMap>
-                    </APIProvider>
-                </div>
-                {extent && range && (
-                    <TrendPanel
-                        rows={trendRows}
-                        species={heatmapSpecies}
-                        extent={extent}
-                        range={range}
-                        onRangeChange={setRange}
-                        fewRecordYears={fewRecordYears}
-                        locked={lockedArea !== null}
-                        onLockedChange={(locked) => setLockedArea(locked ? viewArea : null)}
-                        onPreviewSpecies={(sp) => setPreview(sp ? { kind: "species", species: sp } : null)}
-                        onShowAbout={() => setAboutOpen(true)}
-                    />
-                )}
+        <div className="flex h-full flex-col gap-2">
+            <MapModeToggle mode={mode} onModeChange={setMode} />
+            <div className="relative min-h-64 flex-1 overflow-hidden rounded">
+                <MapLegendCard
+                    mode={mode}
+                    species={species}
+                    heatmapSpecies={heatmapSpecies}
+                    // No gradient until the data (and so the species) has loaded.
+                    heatmapGradient={heatmapSpecies.length > 0 ? speciesMixGradient(heatmapSpecies) : ""}
+                    badgeUrls={BADGE_URLS}
+                />
+                <APIProvider apiKey={MAPS_API_KEY}>
+                    <GoogleMap
+                        // Google only reads the color scheme when the map is created, so a new
+                        // theme means a new map (which also resets the view to New England).
+                        key={theme}
+                        colorScheme={theme === "dark" ? ColorScheme.DARK : ColorScheme.LIGHT}
+                        defaultBounds={NEW_ENGLAND_BOUNDS}
+                        gestureHandling="greedy"
+                        style={{ width: "100%", height: "100%" }}
+                    >
+                        <RegionMask />
+                        <ViewportReporter onChange={onViewAreaChange} />
+                        {mode === "points"
+                            ? <ObservationLayer points={mappable} species={drawOrder} preview={preview} />
+                            : <DensityHeatmap points={heatmapPoints} species={heatmapSpecies} />}
+                    </GoogleMap>
+                </APIProvider>
             </div>
         </div>
     );
 }
+
