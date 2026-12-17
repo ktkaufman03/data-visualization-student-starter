@@ -10,6 +10,7 @@ import { ProjectV2 } from './week-08/ProjectV2';
 import { ProjectV3 } from './week-10/ProjectV3';
 import { ProjectV3 as Week11 } from './week-11/ProjectV3';
 import { ProjectV4 as Week12 } from './week-12/ProjectV4';
+import { ProjectV4 as Week13 } from './week-13/ProjectV4';
 
 export interface Assignment {
   id: string;
@@ -70,11 +71,16 @@ export const assignments: Assignment[] = [
   },
   {
     id: '12',
-    name: 'Week 12 (Semi-final version)',
+    name: 'Week 12 (Semi-Final)',
     component: Week12
+  },
+  {
+    id: '13',
+    name: 'Week 13 (Final)',
+    component: Week13
   }
 ];
 
 export const assignmentsMap = new Map(assignments.map((ex) => [ex.id, ex]));
 
-export const defaultAssignment = '12';
+export const defaultAssignment = '13';
