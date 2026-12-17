@@ -12,6 +12,10 @@ import { DensityHeatmap } from './DensityHeatmap';
 import { MapLegendCard } from './MapLegendCard';
 import { BADGE_SIZE, BADGE_URLS, type BadgeKind } from './badges';
 import { JUVENILE, hasLivingPhoto, type Area, type Filter } from './filters';
+import {
+    LIFE_STAGES, PHOTO_EXTENSIONS, UPSETTING_WARNING, formatLicense, observationUrl, photoUrl, type ObservationPhoto
+} from './photos';
+import { PhotoModal } from './PhotoModal';
 import { useTheme } from '../../helpers/theme';
 
 const MAPS_API_KEY: string = import.meta.env.VITE_GOOGLE_MAPS_API_KEY;
@@ -116,7 +120,7 @@ interface PointProps extends BadgeFlags {
 
 // Radius in pixels of a single observation's dot, and of a cluster of `count` observations
 // (grows slowly with count so big clusters don't cover the map).
-const POINT_RADIUS = 4;
+const POINT_RADIUS = 6;
 const clusterRadius = (count: number) => 8 + 2 * Math.log2(count);
 
 // A badge as a map icon, placed against a dot or cluster of the given radius. The badge is its
@@ -143,29 +147,8 @@ function badgeIcon(kind: BadgeKind, radius: number) {
 // Past this zoom level every observation is drawn individually.
 const CLUSTER_MAX_ZOOM = 14;
 
-// iNaturalist "Life Stage" annotation values found in the data.
-const LIFE_STAGES: Record<number, string> = { 2: "adult", 8: "juvenile" };
-
-const observationUrl = (occurrenceID: number) => `https://www.inaturalist.org/observations/${occurrenceID}`;
-
-// Shown before opening an observation that isn't known to be of a living bunny.
-const UPSETTING_WARNING = "This observation may be upsetting, are you sure you want to continue?";
-
 // How long a tooltip stays open after the cursor leaves its dot, so it can be moved onto the tooltip.
 const TOOLTIP_HIDE_DELAY = 200;
-
-// iNaturalist keeps each photo's original file extension, so try the common ones in turn.
-// Only openly licensed photos are in this bucket.
-const PHOTO_EXTENSIONS = ["jpg", "jpeg", "JPG", "png"];
-// "medium" is up to 500px on its long side, enough to stay sharp in the tooltip's 128px frame
-// on high-density screens ("square" is only 75x75 and blurs when scaled up).
-const photoUrl = (photoID: number, extension: string, size: "medium" | "original" = "medium") =>
-    `https://inaturalist-open-data.s3.amazonaws.com/photos/${photoID}/${size}.${extension}`;
-
-// "cc-by-nc" -> "CC BY-NC", "cc0" -> "CC0", as licenses are usually written in credits.
-function formatLicense(code: string) {
-    return code.startsWith("cc-") ? `CC ${code.slice(3).toUpperCase()}` : code.toUpperCase();
-}
 
 // Places its children on the map at `position`, moving with the map as it pans and zooms.
 // Must be rendered inside <GoogleMap> so useMap() finds the map.
@@ -198,80 +181,6 @@ function MapOverlay({ position, children }: { position: google.maps.LatLng; chil
     }, [map, container, position]);
 
     return createPortal(children, container);
-}
-
-// An observation's photo, with the file extension that was found to work.
-interface ObservationPhoto {
-    observation: CottontailRow;
-    extension: string;
-}
-
-// The full-resolution photo over the whole page. Closes on Escape, the close button, or a click
-// outside the photo.
-function PhotoModal({ photo, onClose }: { photo: ObservationPhoto; onClose: () => void }) {
-    const { observation, extension } = photo;
-    const medium = photoUrl(observation.photoID, extension);
-    const original = photoUrl(observation.photoID, extension, "original");
-    // Originals can be several megabytes, so the (already loaded) medium size stands in until
-    // the original arrives. If the original fails, the medium size stays.
-    const [src, setSrc] = useState(medium);
-    const closeButton = useRef<HTMLButtonElement>(null);
-
-    useEffect(() => {
-        const image = new Image();
-        image.onload = () => setSrc(original);
-        image.src = original;
-        return () => {
-            image.onload = null;
-        };
-    }, [original]);
-
-    useEffect(() => {
-        closeButton.current?.focus();
-        const onKeyDown = (e: KeyboardEvent) => {
-            if (e.key !== "Escape") return;
-            // The app also toggles its sidebar on Escape. Listening in the capture phase runs this
-            // first, so stopping the event here keeps that from happening too.
-            e.stopPropagation();
-            onClose();
-        };
-        window.addEventListener("keydown", onKeyDown, { capture: true });
-        return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
-    }, [onClose]);
-
-    return createPortal(
-        <div
-            role="dialog"
-            aria-modal="true"
-            aria-label={`Photo of the observed ${observation.species}`}
-            className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-black/85 p-6"
-            onClick={onClose}
-        >
-            <button
-                ref={closeButton}
-                type="button"
-                aria-label="Close photo"
-                className="absolute right-4 top-4 flex h-10 w-10 cursor-pointer items-center justify-center rounded-full text-3xl leading-none text-white/80 hover:bg-white/10 hover:text-white"
-                onClick={onClose}
-            >
-                ×
-            </button>
-            <img
-                src={src}
-                alt={`Photo of the observed ${observation.species}`}
-                // Fills the available height, so the stand-in is the same size as the original.
-                className="h-[calc(100vh-7rem)] max-w-full rounded-lg object-contain"
-                onClick={(e) => e.stopPropagation()}
-            />
-            <p className="text-sm text-white/80" onClick={(e) => e.stopPropagation()}>
-                <span className="italic">{observation.species}</span>
-                {" · "}{observation.author}
-                {observation.photoLicenseCode && ` · ${formatLicense(observation.photoLicenseCode)}`}
-                {src === medium && " · loading full resolution…"}
-            </p>
-        </div>,
-        document.body
-    );
 }
 
 interface ObservationTooltipProps {
@@ -352,6 +261,29 @@ function ObservationTooltip({ observation, onMouseEnter, onMouseLeave, onOpenPho
 // Opacity of the dots and clusters that don't match the filter being previewed.
 const FADED_OPACITY = 0.15;
 
+// An observation picked by "Surprise me". A new object each pick, so picking the same
+// observation again still flies to it.
+interface Surprise {
+    observation: CottontailRow;
+}
+
+// Zoomed in past CLUSTER_MAX_ZOOM, so the surprise is drawn as its own dot.
+const SURPRISE_ZOOM = CLUSTER_MAX_ZOOM + 1;
+// About how wide a tooltip with a photo is, in pixels.
+const SURPRISE_TOOLTIP_ROOM = 400;
+// How long the ring around a surprise pulses.
+const SURPRISE_HIGHLIGHT_MS = 3000;
+
+// A pulsing ring drawn around a dot, centered on the overlay's position.
+function HighlightRing({ color }: { color: string }) {
+    return (
+        <div className="pointer-events-none absolute left-0 top-0 h-10 w-10 -translate-x-1/2 -translate-y-1/2">
+            <span className="absolute inset-0 animate-ping rounded-full opacity-75" style={{ backgroundColor: color }} />
+            <span className="absolute inset-0 rounded-full border-4 border-white shadow-[0_0_0_2px_rgba(0,0,0,0.5)]" />
+        </div>
+    );
+}
+
 interface ObservationLayerProps {
     points: CottontailRow[];
     // Every species in the data, most observed first. Later species are drawn on top, so the
@@ -359,6 +291,10 @@ interface ObservationLayerProps {
     species: string[];
     // A filter whose legend entry is hovered: what doesn't match it is faded.
     preview: Filter | null;
+    // An observation to fly to, highlight and open the tooltip of.
+    surprise: Surprise | null;
+    // Called once the map has arrived at the surprise. Should be a stable function.
+    onSurpriseShown: () => void;
 }
 
 // Draws observations, grouping nearby ones into clusters until the map is zoomed in.
@@ -367,7 +303,7 @@ interface ObservationLayerProps {
 // Each marker on a Google Maps Data layer is slow to create (around half a millisecond), so the
 // layer is made once and kept: panning, zooming, filtering and the time range all update it by
 // adding and removing only the markers that changed.
-function ObservationLayer({ points, species, preview }: ObservationLayerProps) {
+function ObservationLayer({ points, species, preview, surprise, onSurpriseShown }: ObservationLayerProps) {
     const map = useMap();
 
     // Read by the layer's style function, so changing the preview only restyles the
@@ -492,7 +428,7 @@ function ObservationLayer({ points, species, preview }: ObservationLayerProps) {
                     fillColor: speciesColor(sp),
                     fillOpacity: 0.8,
                     strokeColor: "#ffffff",
-                    strokeWeight: 1
+                    strokeWeight: 1.5
                 },
                 zIndex,
                 opacity
@@ -644,8 +580,67 @@ function ObservationLayer({ points, species, preview }: ObservationLayerProps) {
         restyle.current?.();
     }, [preview]);
 
+    // Where the surprise's ring is drawn, while it's pulsing.
+    const [highlight, setHighlight] = useState<Surprise & { position: google.maps.LatLng } | null>(null);
+
+    useEffect(() => {
+        if (!map || !surprise) return;
+        const { observation } = surprise;
+        const position = new google.maps.LatLng(observation.decimalLatitude, observation.decimalLongitude);
+
+        // Zooming closes tooltips, so the tooltip and ring wait until the map has settled.
+        const arrive = () => {
+            sync.current?.(true);
+            // The tooltip opens to the right of the dot, so move the dot left of center to make
+            // room for it. Panning (unlike zooming) leaves the tooltip open.
+            map.panBy(SURPRISE_TOOLTIP_ROOM / 2, 0);
+            cancelHide();
+            setHovered({ observation, position });
+            setHighlight({ observation, position });
+            onSurpriseShown();
+        };
+
+        const isThere = () => {
+            const center = map.getCenter();
+            return map.getZoom() === SURPRISE_ZOOM && center !== undefined &&
+                Math.abs(center.lat() - position.lat()) < 1e-6 && Math.abs(center.lng() - position.lng()) < 1e-6;
+        };
+
+        // The map can settle somewhere else: a map created while its tab was hidden only fits
+        // itself to New England once it's shown, undoing the move. So check, and try again.
+        let listener: google.maps.MapsEventListener | null = null;
+        let tries = 0;
+        const go = () => {
+            tries++;
+            listener = google.maps.event.addListenerOnce(map, "idle", () => {
+                if (isThere() || tries >= 3) arrive();
+                else go();
+            });
+            map.setZoom(SURPRISE_ZOOM);
+            map.setCenter(position);
+        };
+
+        // A map that doesn't move never goes idle, so arrive straight away.
+        if (isThere()) arrive();
+        else go();
+
+        return () => listener?.remove();
+    }, [map, surprise, cancelHide, onSurpriseShown]);
+
+    useEffect(() => {
+        if (!highlight) return;
+        const timer = setTimeout(() => setHighlight(null), SURPRISE_HIGHLIGHT_MS);
+        return () => clearTimeout(timer);
+    }, [highlight]);
+
     return (
         <>
+            {/* Before the tooltip, so the tooltip is drawn over the ring. */}
+            {highlight && (
+                <MapOverlay position={highlight.position}>
+                    <HighlightRing color={speciesColor(highlight.observation.species)} />
+                </MapOverlay>
+            )}
             {hovered && (
                 <MapOverlay position={hovered.position}>
                     <ObservationTooltip
@@ -695,6 +690,35 @@ function MapModeToggle({ mode, onModeChange }: { mode: MapMode; onModeChange: (m
     );
 }
 
+function SurpriseButton({ disabled, onClick }: { disabled: boolean; onClick: () => void }) {
+    return (
+        <button
+            type="button"
+            onClick={onClick}
+            disabled={disabled}
+            title={
+                disabled
+                    ? "No photos of living cottontails match the current filters"
+                    : "Fly to a random photo of a living cottontail"
+            }
+            className="flex cursor-pointer items-center gap-1.5 rounded border border-gray-300 px-2 py-1 text-sm hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent dark:border-gray-600 dark:hover:bg-gray-800"
+        >
+            {/* A die showing five. */}
+            <svg viewBox="0 0 24 24" aria-hidden="true" className="h-4 w-4 fill-none stroke-current stroke-2 [stroke-linejoin:round]">
+                <rect x="3" y="3" width="18" height="18" rx="4" />
+                <g className="fill-current stroke-none">
+                    <circle cx="8" cy="8" r="1.5" />
+                    <circle cx="16" cy="8" r="1.5" />
+                    <circle cx="12" cy="12" r="1.5" />
+                    <circle cx="8" cy="16" r="1.5" />
+                    <circle cx="16" cy="16" r="1.5" />
+                </g>
+            </svg>
+            Surprise me
+        </button>
+    );
+}
+
 // Missing coordinates parse as NaN (or 0 for empty strings), and an unknown species
 // has no color, so skip both.
 const isMappable = (d: CottontailRow) => d.decimalLatitude && d.decimalLongitude && d.species !== "Unknown";
@@ -741,9 +765,26 @@ export function GeographyMap({ points, allData, preview, onViewAreaChange }: Geo
     const heatmapSpecies = useMemo(() => species.filter((sp) => !isGenusOnly(sp)), [species]);
     const heatmapPoints = useMemo(() => mappable.filter((d) => !isGenusOnly(d.species)), [mappable]);
 
+    // What "Surprise me" can pick: photos of living cottontails that are on the map right now.
+    const surpriseCandidates = useMemo(() => mappable.filter(hasLivingPhoto), [mappable]);
+    // The picked observation stays pending until the map has flown to it, so the points layer
+    // coming back later (from the heatmap, or a theme change) doesn't fly there again.
+    const [pendingSurprise, setPendingSurprise] = useState<Surprise | null>(null);
+    const surpriseShown = useCallback(() => setPendingSurprise(null), []);
+    const surpriseMe = () => {
+        if (surpriseCandidates.length === 0) return;
+        const observation = surpriseCandidates[Math.floor(Math.random() * surpriseCandidates.length)];
+        setPendingSurprise({ observation });
+        // It's shown as a dot.
+        setMode("points");
+    };
+
     return (
         <div className="flex h-full flex-col gap-2">
-            <MapModeToggle mode={mode} onModeChange={setMode} />
+            <div className="flex items-center gap-2">
+                <MapModeToggle mode={mode} onModeChange={setMode} />
+                <SurpriseButton disabled={surpriseCandidates.length === 0} onClick={surpriseMe} />
+            </div>
             <div className="relative min-h-64 flex-1 overflow-hidden rounded">
                 <MapLegendCard
                     mode={mode}
@@ -766,7 +807,15 @@ export function GeographyMap({ points, allData, preview, onViewAreaChange }: Geo
                         <RegionMask />
                         <ViewportReporter onChange={onViewAreaChange} />
                         {mode === "points"
-                            ? <ObservationLayer points={mappable} species={drawOrder} preview={preview} />
+                            ? (
+                                <ObservationLayer
+                                    points={mappable}
+                                    species={drawOrder}
+                                    preview={preview}
+                                    surprise={pendingSurprise}
+                                    onSurpriseShown={surpriseShown}
+                                />
+                            )
                             : <DensityHeatmap points={heatmapPoints} species={heatmapSpecies} />}
                     </GoogleMap>
                 </APIProvider>

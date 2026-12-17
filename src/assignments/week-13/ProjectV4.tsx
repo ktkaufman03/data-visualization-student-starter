@@ -10,6 +10,7 @@ import { FilterControls } from './FilterControls';
 import { TrendPanel } from './TrendPanel';
 import { SpeciesBarChart } from './SpeciesBarChart';
 import { GeographyMap } from './GeographyMap';
+import { Gallery } from './Gallery';
 
 const DATA_URL = `${import.meta.env.BASE_URL}/data/inaturalist-ne-cottontails-v3/inat_all_cottontails_ne.csv`;
 
@@ -20,7 +21,8 @@ function orNull<T>(value: string | undefined, convert: (value: string) => T): T 
 
 const TABS = [
     { id: 'geography', label: 'Geography' },
-    { id: 'bars', label: 'Bars' }
+    { id: 'bars', label: 'Bars' },
+    { id: 'gallery', label: 'Gallery' }
 ] as const;
 
 type TabId = typeof TABS[number]['id'];
@@ -111,7 +113,7 @@ export function ProjectV4() {
     // In Geography, the trend counts whatever the map shows, unless that's been locked in place.
     const [viewArea, setViewArea] = useState<Area | null>(null);
     const [lockedArea, setLockedArea] = useState<Area | null>(null);
-    // In Bars, it counts every state, or the one picked by clicking its bars.
+    // In Bars, it counts every state, or the one picked by clicking its bars. In Gallery, every state.
     const [selectedState, setSelectedState] = useState<string | null>(null);
 
     // The same observations as the views (same filters), but across every year, since the chart
@@ -119,6 +121,7 @@ export function ProjectV4() {
     const trendRows = useMemo(() => {
         const inTrendArea = (d: CottontailRow) => {
             if (tab === "bars") return selectedState === null || d.stateProvince === selectedState;
+            if (tab === "gallery") return true;
             const area = lockedArea ?? viewArea;
             return area !== null && inArea(d, area);
         };
@@ -129,7 +132,9 @@ export function ProjectV4() {
 
     const areaLabel = tab === "bars"
         ? selectedState ?? "all states"
-        : lockedArea ? "the locked area" : "the visible map area";
+        : tab === "gallery"
+            ? "all states"
+            : lockedArea ? "the locked area" : "the visible map area";
 
     // Years with fewer than 50 records in the whole dataset, whose counts say little.
     const fewRecordYears = useMemo(() => {
@@ -219,7 +224,12 @@ export function ProjectV4() {
                         hidden={tab !== 'geography'}
                         className="h-full"
                     >
-                        <GeographyMap points={filteredRows} allData={data} preview={preview} onViewAreaChange={setViewArea} />
+                        <GeographyMap
+                            points={filteredRows}
+                            allData={data}
+                            preview={preview}
+                            onViewAreaChange={setViewArea}
+                        />
                     </div>
                     <div
                         role="tabpanel"
@@ -235,6 +245,15 @@ export function ProjectV4() {
                             selectedState={selectedState}
                             onSelectState={setSelectedState}
                         />
+                    </div>
+                    <div
+                        role="tabpanel"
+                        id="panel-gallery"
+                        aria-labelledby="tab-gallery"
+                        hidden={tab !== 'gallery'}
+                        className="h-full"
+                    >
+                        <Gallery rows={filteredRows} preview={preview} />
                     </div>
                 </div>
 
